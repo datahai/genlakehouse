@@ -1,0 +1,1645 @@
+/* 12 - MODELLED load procedures
+   Contoso Retail Group - Fabric Data Warehouse sample. Run in the Warehouse SQL query editor (GO = new batch).
+ Dimensions first (tiers 10/20/30), then facts (tier 40). Surrogate keys are ROW_NUMBER() values regenerated every run.
+*/
+
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_date
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_date;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_date (date_key, full_date, year_num, quarter_num, month_num, month_name, year_month, day_of_month, day_of_week_num, day_name, is_weekend, week_start_date, fiscal_year, fiscal_quarter, fiscal_month, is_public_holiday, holiday_country_count, is_peak_season)
+        SELECT (YEAR(x.d)*10000+MONTH(x.d)*100+DAY(x.d)) AS date_key,
+               x.d AS full_date,
+               YEAR(x.d) AS year_num,
+               CASE WHEN MONTH(x.d) IN (1,2,3) THEN 1 WHEN MONTH(x.d) IN (4,5,6) THEN 2 WHEN MONTH(x.d) IN (7,8,9) THEN 3 ELSE 4 END AS quarter_num,
+               MONTH(x.d) AS month_num,
+               CASE MONTH(x.d) WHEN 1 THEN 'January' WHEN 2 THEN 'February' WHEN 3 THEN 'March' WHEN 4 THEN 'April' WHEN 5 THEN 'May' WHEN 6 THEN 'June' WHEN 7 THEN 'July' WHEN 8 THEN 'August' WHEN 9 THEN 'September' WHEN 10 THEN 'October' WHEN 11 THEN 'November' ELSE 'December' END AS month_name,
+               (YEAR(x.d)*100+MONTH(x.d)) AS year_month,
+               DAY(x.d) AS day_of_month,
+               ((DATEDIFF(day, CAST('1900-01-01' AS date), x.d) % 7)+1) AS day_of_week_num,
+               CASE (DATEDIFF(day, CAST('1900-01-01' AS date), x.d) % 7) WHEN 0 THEN 'Monday' WHEN 1 THEN 'Tuesday' WHEN 2 THEN 'Wednesday' WHEN 3 THEN 'Thursday' WHEN 4 THEN 'Friday' WHEN 5 THEN 'Saturday' ELSE 'Sunday' END AS day_name,
+               CASE WHEN (DATEDIFF(day, CAST('1900-01-01' AS date), x.d) % 7) >= 5 THEN 1 ELSE 0 END AS is_weekend,
+               DATEADD(day, -(DATEDIFF(day, CAST('1900-01-01' AS date), x.d) % 7), x.d) AS week_start_date,
+               (YEAR(x.d) + CASE WHEN MONTH(x.d) >= 7 THEN 1 ELSE 0 END) AS fiscal_year,
+               CASE WHEN ((MONTH(x.d) + 5) % 12 + 1) <= 3 THEN 1 WHEN ((MONTH(x.d) + 5) % 12 + 1) <= 6 THEN 2 WHEN ((MONTH(x.d) + 5) % 12 + 1) <= 9 THEN 3 ELSE 4 END AS fiscal_quarter,
+               ((MONTH(x.d) + 5) % 12 + 1) AS fiscal_month,
+               CASE WHEN h.n IS NULL THEN 0 ELSE 1 END AS is_public_holiday,
+               COALESCE(h.n,0) AS holiday_country_count,
+               CASE WHEN MONTH(x.d) IN (11,12) THEN 1 ELSE 0 END AS is_peak_season
+        FROM (SELECT DATEADD(day, t.n, CAST('2023-01-01' AS date)) AS d FROM (SELECT a.n + 10*b.n + 100*c.n + 1000*e.n AS n FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) a(n) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) b(n) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) c(n) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) e(n) WHERE a.n + 10*b.n + 100*c.n + 1000*e.n < 1826) t) x LEFT JOIN (SELECT holiday_date, COUNT(*) AS n FROM cleansed.public_holiday GROUP BY holiday_date) h ON h.holiday_date = x.d;
+        INSERT INTO modelled.dim_date (date_key, full_date, year_num, quarter_num, month_num, month_name, year_month, day_of_month, day_of_week_num, day_name, is_weekend, week_start_date, fiscal_year, fiscal_quarter, fiscal_month, is_public_holiday, holiday_country_count, is_peak_season)
+        SELECT -1 AS date_key,
+               NULL AS full_date,
+               NULL AS year_num,
+               NULL AS quarter_num,
+               NULL AS month_num,
+               'Unknown' AS month_name,
+               NULL AS year_month,
+               NULL AS day_of_month,
+               NULL AS day_of_week_num,
+               'Unknown' AS day_name,
+               NULL AS is_weekend,
+               NULL AS week_start_date,
+               NULL AS fiscal_year,
+               NULL AS fiscal_quarter,
+               NULL AS fiscal_month,
+               NULL AS is_public_holiday,
+               NULL AS holiday_country_count,
+               NULL AS is_peak_season;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_date;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_date', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_date', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_time_of_day
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_time_of_day;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_time_of_day (time_key, hour_24, minute_num, hour_12, am_pm, day_part, hour_band)
+        SELECT x.n AS time_key,
+               CAST(FLOOR(x.n/60.0) AS int) AS hour_24,
+               x.n % 60 AS minute_num,
+               CASE WHEN CAST(FLOOR(x.n/60.0) AS int) % 12 = 0 THEN 12 ELSE CAST(FLOOR(x.n/60.0) AS int) % 12 END AS hour_12,
+               CASE WHEN CAST(FLOOR(x.n/60.0) AS int) < 12 THEN 'AM' ELSE 'PM' END AS am_pm,
+               CASE WHEN CAST(FLOOR(x.n/60.0) AS int) < 6 THEN 'Night' WHEN CAST(FLOOR(x.n/60.0) AS int) < 12 THEN 'Morning' WHEN CAST(FLOOR(x.n/60.0) AS int) < 17 THEN 'Afternoon' WHEN CAST(FLOOR(x.n/60.0) AS int) < 21 THEN 'Evening' ELSE 'Night' END AS day_part,
+               CONCAT(RIGHT(CONCAT('0',CAST(CAST(FLOOR(x.n/60.0) AS int) AS varchar(2))),2),':00-',RIGHT(CONCAT('0',CAST(CAST(FLOOR(x.n/60.0) AS int) AS varchar(2))),2),':59') AS hour_band
+        FROM (SELECT a.n + 10*b.n + 100*c.n + 1000*e.n AS n FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) a(n) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) b(n) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) c(n) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) e(n) WHERE a.n + 10*b.n + 100*c.n + 1000*e.n < 1440) x;
+        INSERT INTO modelled.dim_time_of_day (time_key, hour_24, minute_num, hour_12, am_pm, day_part, hour_band)
+        SELECT -1 AS time_key,
+               NULL AS hour_24,
+               NULL AS minute_num,
+               NULL AS hour_12,
+               'Unknown' AS am_pm,
+               'Unknown' AS day_part,
+               'Unknown' AS hour_band;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_time_of_day;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_time_of_day', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_time_of_day', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_geography
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_geography;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_geography (geography_key, country_code, postcode, suburb, state_code, country_name, region, latitude, longitude, geography_level)
+        SELECT ROW_NUMBER() OVER (ORDER BY v.country_code, v.postcode) AS geography_key,
+               v.country_code AS country_code,
+               v.postcode AS postcode,
+               v.suburb AS suburb,
+               v.state_code AS state_code,
+               v.country_name AS country_name,
+               v.region AS region,
+               v.latitude AS latitude,
+               v.longitude AS longitude,
+               v.geography_level AS geography_level
+        FROM (SELECT g.country_code, g.postcode, g.suburb, g.state_code, g.country_name, g.region, g.latitude, g.longitude, 'Postcode' AS geography_level FROM cleansed.geography g UNION ALL SELECT c.country_code, '(ALL)', CAST(NULL AS varchar(100)), CAST(NULL AS varchar(10)), c.country_name, c.region, CAST(NULL AS decimal(9,5)), CAST(NULL AS decimal(9,5)), 'Country' FROM cleansed.country c) v;
+        INSERT INTO modelled.dim_geography (geography_key, country_code, postcode, suburb, state_code, country_name, region, latitude, longitude, geography_level)
+        SELECT -1 AS geography_key,
+               'XX' AS country_code,
+               '(NA)' AS postcode,
+               'Unknown' AS suburb,
+               'Unknown' AS state_code,
+               'Unknown' AS country_name,
+               'Unknown' AS region,
+               NULL AS latitude,
+               NULL AS longitude,
+               'Unknown' AS geography_level;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_geography;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_geography', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_geography', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_customer_segment
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_customer_segment;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_customer_segment (customer_segment_key, segment_bk, segment_code, segment_name, description)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.segment_id) AS customer_segment_key,
+               s.segment_id AS segment_bk,
+               s.segment_code AS segment_code,
+               s.segment_name AS segment_name,
+               s.description AS description
+        FROM cleansed.segment s;
+        INSERT INTO modelled.dim_customer_segment (customer_segment_key, segment_bk, segment_code, segment_name, description)
+        SELECT -1 AS customer_segment_key,
+               NULL AS segment_bk,
+               'Unknown' AS segment_code,
+               'Unknown' AS segment_name,
+               'Unknown' AS description;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_customer_segment;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_customer_segment', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_customer_segment', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_loyalty_tier
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_loyalty_tier;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_loyalty_tier (loyalty_tier_key, tier_bk, tier_name, min_points, earn_multiplier, benefits)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.tier_id) AS loyalty_tier_key,
+               s.tier_id AS tier_bk,
+               s.tier_name AS tier_name,
+               s.min_points AS min_points,
+               s.earn_multiplier AS earn_multiplier,
+               s.benefits AS benefits
+        FROM cleansed.loyalty_tier s;
+        INSERT INTO modelled.dim_loyalty_tier (loyalty_tier_key, tier_bk, tier_name, min_points, earn_multiplier, benefits)
+        SELECT -1 AS loyalty_tier_key,
+               NULL AS tier_bk,
+               'Unknown' AS tier_name,
+               NULL AS min_points,
+               NULL AS earn_multiplier,
+               'Unknown' AS benefits;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_loyalty_tier;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_loyalty_tier', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_loyalty_tier', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_brand
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_brand;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_brand (brand_key, brand_bk, brand_name, brand_tier, is_own_brand, country_of_origin)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.brand_id) AS brand_key,
+               s.brand_id AS brand_bk,
+               s.brand_name AS brand_name,
+               s.brand_tier AS brand_tier,
+               s.is_own_brand AS is_own_brand,
+               s.country_of_origin AS country_of_origin
+        FROM cleansed.brand s;
+        INSERT INTO modelled.dim_brand (brand_key, brand_bk, brand_name, brand_tier, is_own_brand, country_of_origin)
+        SELECT -1 AS brand_key,
+               NULL AS brand_bk,
+               'Unknown' AS brand_name,
+               'Unknown' AS brand_tier,
+               NULL AS is_own_brand,
+               'Unknown' AS country_of_origin;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_brand;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_brand', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_brand', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_product_category
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_product_category;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_product_category (product_category_key, subclass_bk, subclass_name, class_id, class_name, department_id, department_name)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.subclass_id) AS product_category_key,
+               s.subclass_id AS subclass_bk,
+               s.subclass_name AS subclass_name,
+               s.class_id AS class_id,
+               s.class_name AS class_name,
+               s.department_id AS department_id,
+               s.department_name AS department_name
+        FROM cleansed.category s;
+        INSERT INTO modelled.dim_product_category (product_category_key, subclass_bk, subclass_name, class_id, class_name, department_id, department_name)
+        SELECT -1 AS product_category_key,
+               NULL AS subclass_bk,
+               'Unknown' AS subclass_name,
+               NULL AS class_id,
+               'Unknown' AS class_name,
+               NULL AS department_id,
+               'Unknown' AS department_name;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_product_category;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_product_category', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_product_category', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_supplier
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_supplier;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_supplier (supplier_key, supplier_bk, supplier_code, supplier_name, country_code, payment_terms_days, supplier_rating, is_preferred, onboarded_date, status)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.supplier_id) AS supplier_key,
+               s.supplier_id AS supplier_bk,
+               s.supplier_code AS supplier_code,
+               s.supplier_name AS supplier_name,
+               s.country_code AS country_code,
+               s.payment_terms_days AS payment_terms_days,
+               s.supplier_rating AS supplier_rating,
+               s.is_preferred AS is_preferred,
+               s.onboarded_date AS onboarded_date,
+               s.status AS status
+        FROM cleansed.supplier s;
+        INSERT INTO modelled.dim_supplier (supplier_key, supplier_bk, supplier_code, supplier_name, country_code, payment_terms_days, supplier_rating, is_preferred, onboarded_date, status)
+        SELECT -1 AS supplier_key,
+               NULL AS supplier_bk,
+               'Unknown' AS supplier_code,
+               'Unknown' AS supplier_name,
+               'Unknown' AS country_code,
+               NULL AS payment_terms_days,
+               NULL AS supplier_rating,
+               NULL AS is_preferred,
+               NULL AS onboarded_date,
+               'Unknown' AS status;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_supplier;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_supplier', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_supplier', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_channel
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_channel;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_channel (channel_key, channel_code, channel_name, channel_group)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.channel_id) AS channel_key,
+               s.channel_code AS channel_code,
+               s.channel_name AS channel_name,
+               s.channel_group AS channel_group
+        FROM cleansed.channel s;
+        INSERT INTO modelled.dim_channel (channel_key, channel_code, channel_name, channel_group)
+        SELECT -1 AS channel_key,
+               'Unknown' AS channel_code,
+               'Unknown' AS channel_name,
+               'Unknown' AS channel_group;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_channel;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_channel', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_channel', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_payment_method
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_payment_method;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_payment_method (payment_method_key, payment_method_bk, payment_method_code, payment_method_name, payment_type)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.payment_method_id) AS payment_method_key,
+               s.payment_method_id AS payment_method_bk,
+               s.payment_method_code AS payment_method_code,
+               s.payment_method_name AS payment_method_name,
+               s.payment_type AS payment_type
+        FROM cleansed.payment_method s;
+        INSERT INTO modelled.dim_payment_method (payment_method_key, payment_method_bk, payment_method_code, payment_method_name, payment_type)
+        SELECT -1 AS payment_method_key,
+               NULL AS payment_method_bk,
+               'Unknown' AS payment_method_code,
+               'Unknown' AS payment_method_name,
+               'Unknown' AS payment_type;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_payment_method;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_payment_method', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_payment_method', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_campaign
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_campaign;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_campaign (campaign_key, campaign_bk, campaign_code, campaign_name, campaign_type, start_date, end_date, budget, currency_code, objective)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.campaign_id) AS campaign_key,
+               s.campaign_id AS campaign_bk,
+               s.campaign_code AS campaign_code,
+               s.campaign_name AS campaign_name,
+               s.campaign_type AS campaign_type,
+               s.start_date AS start_date,
+               s.end_date AS end_date,
+               s.budget AS budget,
+               s.currency_code AS currency_code,
+               s.objective AS objective
+        FROM cleansed.campaign s;
+        INSERT INTO modelled.dim_campaign (campaign_key, campaign_bk, campaign_code, campaign_name, campaign_type, start_date, end_date, budget, currency_code, objective)
+        SELECT -1 AS campaign_key,
+               NULL AS campaign_bk,
+               'Unknown' AS campaign_code,
+               'Unknown' AS campaign_name,
+               'Unknown' AS campaign_type,
+               NULL AS start_date,
+               NULL AS end_date,
+               NULL AS budget,
+               'Unknown' AS currency_code,
+               'Unknown' AS objective;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_campaign;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_campaign', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_campaign', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_promotion
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_promotion;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_promotion (promotion_key, promotion_bk, promo_code, promo_name, promo_type, discount_value, min_spend, start_date, end_date, channel_scope, funded_by, campaign_bk, supplier_bk)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.promotion_id) AS promotion_key,
+               s.promotion_id AS promotion_bk,
+               s.promo_code AS promo_code,
+               s.promo_name AS promo_name,
+               s.promo_type AS promo_type,
+               s.discount_value AS discount_value,
+               s.min_spend AS min_spend,
+               s.start_date AS start_date,
+               s.end_date AS end_date,
+               s.channel_scope AS channel_scope,
+               s.funded_by AS funded_by,
+               s.campaign_id AS campaign_bk,
+               s.supplier_id AS supplier_bk
+        FROM cleansed.promotion s;
+        INSERT INTO modelled.dim_promotion (promotion_key, promotion_bk, promo_code, promo_name, promo_type, discount_value, min_spend, start_date, end_date, channel_scope, funded_by, campaign_bk, supplier_bk)
+        SELECT -1 AS promotion_key,
+               NULL AS promotion_bk,
+               '(NONE)' AS promo_code,
+               'Unknown' AS promo_name,
+               'Unknown' AS promo_type,
+               NULL AS discount_value,
+               NULL AS min_spend,
+               NULL AS start_date,
+               NULL AS end_date,
+               'Unknown' AS channel_scope,
+               'Unknown' AS funded_by,
+               NULL AS campaign_bk,
+               NULL AS supplier_bk;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_promotion;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_promotion', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_promotion', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_department
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_department;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_department (department_key, department_bk, department_name, cost_centre)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.department_id) AS department_key,
+               s.department_id AS department_bk,
+               s.department_name AS department_name,
+               s.cost_centre AS cost_centre
+        FROM cleansed.department s;
+        INSERT INTO modelled.dim_department (department_key, department_bk, department_name, cost_centre)
+        SELECT -1 AS department_key,
+               NULL AS department_bk,
+               'Unknown' AS department_name,
+               'Unknown' AS cost_centre;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_department;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_department', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_department', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_shift_type
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_shift_type;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_shift_type (shift_type_key, shift_type_bk, shift_type_name, standard_start, standard_hours)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.shift_type_id) AS shift_type_key,
+               s.shift_type_id AS shift_type_bk,
+               s.shift_type_name AS shift_type_name,
+               s.standard_start AS standard_start,
+               s.standard_hours AS standard_hours
+        FROM cleansed.shift_type s;
+        INSERT INTO modelled.dim_shift_type (shift_type_key, shift_type_bk, shift_type_name, standard_start, standard_hours)
+        SELECT -1 AS shift_type_key,
+               NULL AS shift_type_bk,
+               'Unknown' AS shift_type_name,
+               'Unknown' AS standard_start,
+               NULL AS standard_hours;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_shift_type;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_shift_type', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_shift_type', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_currency
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_currency;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_currency (currency_key, currency_code, currency_name, symbol, minor_units)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.currency_code) AS currency_key,
+               s.currency_code AS currency_code,
+               s.currency_name AS currency_name,
+               s.symbol AS symbol,
+               s.minor_units AS minor_units
+        FROM cleansed.currency s;
+        INSERT INTO modelled.dim_currency (currency_key, currency_code, currency_name, symbol, minor_units)
+        SELECT -1 AS currency_key,
+               'XXX' AS currency_code,
+               'Unknown' AS currency_name,
+               'Unknown' AS symbol,
+               NULL AS minor_units;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_currency;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_currency', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_currency', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_return_reason
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_return_reason;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_return_reason (return_reason_key, return_reason_bk, return_reason_code, return_reason_name, reason_group)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.return_reason_id) AS return_reason_key,
+               s.return_reason_id AS return_reason_bk,
+               s.return_reason_code AS return_reason_code,
+               s.return_reason_name AS return_reason_name,
+               CASE WHEN s.return_reason_code IN ('DEFECTIVE','WRONG_ITEM','NOT_AS_DESCRIBED','DAMAGED_TRANSIT','QUALITY') THEN 'Product/Fulfilment' WHEN s.return_reason_code IN ('TOO_SMALL','TOO_LARGE') THEN 'Fit' ELSE 'Customer' END AS reason_group
+        FROM cleansed.return_reason s;
+        INSERT INTO modelled.dim_return_reason (return_reason_key, return_reason_bk, return_reason_code, return_reason_name, reason_group)
+        SELECT -1 AS return_reason_key,
+               NULL AS return_reason_bk,
+               'Unknown' AS return_reason_code,
+               'Unknown' AS return_reason_name,
+               'Unknown' AS reason_group;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_return_reason;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_return_reason', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_return_reason', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_carrier
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_carrier;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_carrier (carrier_key, carrier_bk, carrier_code, carrier_name, service_level, is_international)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.carrier_id) AS carrier_key,
+               s.carrier_id AS carrier_bk,
+               s.carrier_code AS carrier_code,
+               s.carrier_name AS carrier_name,
+               s.service_level AS service_level,
+               s.is_international AS is_international
+        FROM cleansed.carrier s;
+        INSERT INTO modelled.dim_carrier (carrier_key, carrier_bk, carrier_code, carrier_name, service_level, is_international)
+        SELECT -1 AS carrier_key,
+               NULL AS carrier_bk,
+               'Unknown' AS carrier_code,
+               'Unknown' AS carrier_name,
+               'Unknown' AS service_level,
+               NULL AS is_international;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_carrier;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_carrier', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_carrier', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_fulfilment_method
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_fulfilment_method;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_fulfilment_method (fulfilment_method_key, fulfilment_code, fulfilment_name, is_delivery)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.fulfilment_method_id) AS fulfilment_method_key,
+               s.fulfilment_code AS fulfilment_code,
+               s.fulfilment_name AS fulfilment_name,
+               CASE WHEN s.fulfilment_code IN ('HOME_DELIVERY','EXPRESS_DELIVERY','SHIP_FROM_STORE','MARKETPLACE_3P') THEN 1 ELSE 0 END AS is_delivery
+        FROM cleansed.fulfilment_method s;
+        INSERT INTO modelled.dim_fulfilment_method (fulfilment_method_key, fulfilment_code, fulfilment_name, is_delivery)
+        SELECT -1 AS fulfilment_method_key,
+               'Unknown' AS fulfilment_code,
+               'Unknown' AS fulfilment_name,
+               NULL AS is_delivery;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_fulfilment_method;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_fulfilment_method', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_fulfilment_method', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_order_status
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_order_status;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_order_status (order_status_key, status_code, status_name, is_terminal, sort_order)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.sort_order) AS order_status_key,
+               s.status_code AS status_code,
+               s.status_name AS status_name,
+               s.is_terminal AS is_terminal,
+               s.sort_order AS sort_order
+        FROM cleansed.order_status s;
+        INSERT INTO modelled.dim_order_status (order_status_key, status_code, status_name, is_terminal, sort_order)
+        SELECT -1 AS order_status_key,
+               'Unknown' AS status_code,
+               'Unknown' AS status_name,
+               NULL AS is_terminal,
+               NULL AS sort_order;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_order_status;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_order_status', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_order_status', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_device
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_device;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_device (device_key, device_type, os, browser, is_mobile)
+        SELECT ROW_NUMBER() OVER (ORDER BY v.device_type, v.os, v.browser) AS device_key,
+               v.device_type AS device_type,
+               v.os AS os,
+               v.browser AS browser,
+               CASE WHEN v.device_type = 'Mobile' THEN 1 ELSE 0 END AS is_mobile
+        FROM (SELECT DISTINCT COALESCE(device_type,'Unknown') AS device_type, COALESCE(os,'Unknown') AS os, COALESCE(browser,'Unknown') AS browser FROM cleansed.ecom_session) v;
+        INSERT INTO modelled.dim_device (device_key, device_type, os, browser, is_mobile)
+        SELECT -1 AS device_key,
+               'Unknown' AS device_type,
+               'Unknown' AS os,
+               'Unknown' AS browser,
+               NULL AS is_mobile;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_device;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_device', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_device', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_traffic_source
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_traffic_source;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_traffic_source (traffic_source_key, traffic_source, traffic_medium, channel_group)
+        SELECT ROW_NUMBER() OVER (ORDER BY v.traffic_source, v.traffic_medium) AS traffic_source_key,
+               v.traffic_source AS traffic_source,
+               v.traffic_medium AS traffic_medium,
+               CASE v.traffic_medium WHEN 'cpc' THEN 'Paid Search' WHEN 'paid_social' THEN 'Paid Social' WHEN 'organic' THEN 'Organic Search' WHEN 'email' THEN 'Email' WHEN 'referral' THEN 'Referral' WHEN 'social' THEN 'Organic Social' WHEN 'none' THEN 'Direct' ELSE 'Other' END AS channel_group
+        FROM (SELECT DISTINCT COALESCE(traffic_source,'Unknown') AS traffic_source, COALESCE(traffic_medium,'Unknown') AS traffic_medium FROM cleansed.ecom_session) v;
+        INSERT INTO modelled.dim_traffic_source (traffic_source_key, traffic_source, traffic_medium, channel_group)
+        SELECT -1 AS traffic_source_key,
+               'Unknown' AS traffic_source,
+               'Unknown' AS traffic_medium,
+               'Unknown' AS channel_group;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_traffic_source;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_traffic_source', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_traffic_source', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_job_role
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_job_role;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_job_role (job_role_key, job_role_bk, role_title, grade, is_managerial, base_hourly_rate, department_key)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.job_role_id) AS job_role_key,
+               s.job_role_id AS job_role_bk,
+               s.role_title AS role_title,
+               s.grade AS grade,
+               s.is_managerial AS is_managerial,
+               s.base_hourly_rate AS base_hourly_rate,
+               COALESCE(d.department_key,-1) AS department_key
+        FROM cleansed.job_role s LEFT JOIN modelled.dim_department d ON d.department_bk = s.department_id;
+        INSERT INTO modelled.dim_job_role (job_role_key, job_role_bk, role_title, grade, is_managerial, base_hourly_rate, department_key)
+        SELECT -1 AS job_role_key,
+               NULL AS job_role_bk,
+               'Unknown' AS role_title,
+               'Unknown' AS grade,
+               NULL AS is_managerial,
+               NULL AS base_hourly_rate,
+               -1 AS department_key;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_job_role;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_job_role', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_job_role', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_store
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_store;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_store (store_key, store_bk, store_code, store_name, store_format, country_code, postcode, address_line1, open_date, close_date, floor_area_sqm, is_active, timezone, geography_key)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.store_id) AS store_key,
+               s.store_id AS store_bk,
+               s.store_code AS store_code,
+               s.store_name AS store_name,
+               s.store_format AS store_format,
+               s.country_code AS country_code,
+               s.postcode AS postcode,
+               s.address_line1 AS address_line1,
+               s.open_date AS open_date,
+               s.close_date AS close_date,
+               s.floor_area_sqm AS floor_area_sqm,
+               s.is_active AS is_active,
+               s.timezone AS timezone,
+               COALESCE(g.geography_key,-1) AS geography_key
+        FROM cleansed.store s LEFT JOIN modelled.dim_geography g ON g.country_code = s.country_code AND g.postcode = s.postcode;
+        INSERT INTO modelled.dim_store (store_key, store_bk, store_code, store_name, store_format, country_code, postcode, address_line1, open_date, close_date, floor_area_sqm, is_active, timezone, geography_key)
+        SELECT -1 AS store_key,
+               NULL AS store_bk,
+               'Unknown' AS store_code,
+               'Unknown' AS store_name,
+               'Unknown' AS store_format,
+               'Unknown' AS country_code,
+               'Unknown' AS postcode,
+               'Unknown' AS address_line1,
+               NULL AS open_date,
+               NULL AS close_date,
+               NULL AS floor_area_sqm,
+               NULL AS is_active,
+               'Unknown' AS timezone,
+               -1 AS geography_key;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_store;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_store', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_store', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_warehouse
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_warehouse;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_warehouse (warehouse_key, warehouse_bk, warehouse_code, warehouse_name, warehouse_type, country_code, postcode, capacity_m3, opened_date, is_active, geography_key)
+        SELECT ROW_NUMBER() OVER (ORDER BY s.warehouse_id) AS warehouse_key,
+               s.warehouse_id AS warehouse_bk,
+               s.warehouse_code AS warehouse_code,
+               s.warehouse_name AS warehouse_name,
+               s.warehouse_type AS warehouse_type,
+               s.country_code AS country_code,
+               s.postcode AS postcode,
+               s.capacity_m3 AS capacity_m3,
+               s.opened_date AS opened_date,
+               s.is_active AS is_active,
+               COALESCE(g.geography_key,-1) AS geography_key
+        FROM cleansed.warehouse s LEFT JOIN modelled.dim_geography g ON g.country_code = s.country_code AND g.postcode = s.postcode;
+        INSERT INTO modelled.dim_warehouse (warehouse_key, warehouse_bk, warehouse_code, warehouse_name, warehouse_type, country_code, postcode, capacity_m3, opened_date, is_active, geography_key)
+        SELECT -1 AS warehouse_key,
+               NULL AS warehouse_bk,
+               'Unknown' AS warehouse_code,
+               'Unknown' AS warehouse_name,
+               'Unknown' AS warehouse_type,
+               'Unknown' AS country_code,
+               'Unknown' AS postcode,
+               NULL AS capacity_m3,
+               NULL AS opened_date,
+               NULL AS is_active,
+               -1 AS geography_key;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_warehouse;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_warehouse', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_warehouse', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_product
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_product;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_product (product_key, product_bk, valid_from, valid_to, is_current, sku, gtin, product_name, colour, size, uom, launch_date, is_discontinued, weight_kg, list_price, cost_price, brand_key, product_category_key, supplier_key)
+        SELECT ROW_NUMBER() OVER (ORDER BY p.product_id, COALESCE(h.effective_from, CAST('1900-01-01' AS date))) AS product_key,
+               p.product_id AS product_bk,
+               CASE WHEN h.price_history_id IS NULL OR h.rn = 1 THEN CAST('1900-01-01' AS date) ELSE h.effective_from END AS valid_from,
+               COALESCE(h.next_from, CAST('9999-12-31' AS date)) AS valid_to,
+               CASE WHEN h.next_from IS NULL THEN 1 ELSE 0 END AS is_current,
+               p.sku AS sku,
+               p.gtin AS gtin,
+               p.product_name AS product_name,
+               p.colour AS colour,
+               p.size AS size,
+               p.uom AS uom,
+               p.launch_date AS launch_date,
+               p.is_discontinued AS is_discontinued,
+               p.weight_kg AS weight_kg,
+               COALESCE(h.list_price, p.list_price) AS list_price,
+               COALESCE(h.cost_price, p.cost_price) AS cost_price,
+               COALESCE(b.brand_key,-1) AS brand_key,
+               COALESCE(pc.product_category_key,-1) AS product_category_key,
+               COALESCE(su.supplier_key,-1) AS supplier_key
+        FROM cleansed.product p LEFT JOIN (SELECT h.*, LEAD(h.effective_from) OVER (PARTITION BY h.product_id ORDER BY h.effective_from, h.price_history_id) AS next_from, ROW_NUMBER() OVER (PARTITION BY h.product_id ORDER BY h.effective_from, h.price_history_id) AS rn FROM cleansed.product_price_history h) h ON h.product_id = p.product_id LEFT JOIN modelled.dim_brand b ON b.brand_bk = p.brand_id LEFT JOIN modelled.dim_product_category pc ON pc.subclass_bk = p.category_id LEFT JOIN modelled.dim_supplier su ON su.supplier_bk = p.supplier_id;
+        INSERT INTO modelled.dim_product (product_key, product_bk, valid_from, valid_to, is_current, sku, gtin, product_name, colour, size, uom, launch_date, is_discontinued, weight_kg, list_price, cost_price, brand_key, product_category_key, supplier_key)
+        SELECT -1 AS product_key,
+               -1 AS product_bk,
+               CAST('1900-01-01' AS date) AS valid_from,
+               CAST('9999-12-31' AS date) AS valid_to,
+               1 AS is_current,
+               'Unknown' AS sku,
+               'Unknown' AS gtin,
+               'Unknown' AS product_name,
+               'Unknown' AS colour,
+               'Unknown' AS size,
+               'Unknown' AS uom,
+               NULL AS launch_date,
+               NULL AS is_discontinued,
+               NULL AS weight_kg,
+               NULL AS list_price,
+               NULL AS cost_price,
+               -1 AS brand_key,
+               -1 AS product_category_key,
+               -1 AS supplier_key;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_product;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_product', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_product', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_customer
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_customer;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_customer (customer_key, customer_bk, valid_from, valid_to, is_current, customer_type, first_name, last_name, full_name, email, phone, date_of_birth, birth_year, gender, join_date, preferred_channel, marketing_opt_in, status, source_system, address_line1, suburb, postcode, country_code, geography_key)
+        SELECT ROW_NUMBER() OVER (ORDER BY v.customer_bk, v.valid_from) AS customer_key,
+               v.customer_bk AS customer_bk,
+               v.valid_from AS valid_from,
+               v.valid_to AS valid_to,
+               CASE WHEN v.valid_to = CAST('9999-12-31' AS date) THEN 1 ELSE 0 END AS is_current,
+               v.customer_type AS customer_type,
+               v.first_name AS first_name,
+               v.last_name AS last_name,
+               CONCAT(v.first_name,' ',v.last_name) AS full_name,
+               v.email AS email,
+               v.phone AS phone,
+               v.date_of_birth AS date_of_birth,
+               YEAR(v.date_of_birth) AS birth_year,
+               v.gender AS gender,
+               v.join_date AS join_date,
+               v.preferred_channel AS preferred_channel,
+               v.marketing_opt_in AS marketing_opt_in,
+               v.status AS status,
+               v.source_system AS source_system,
+               v.address_line1 AS address_line1,
+               v.suburb AS suburb,
+               v.postcode AS postcode,
+               v.country_code AS country_code,
+               COALESCE(g.geography_key,-1) AS geography_key
+        FROM (SELECT c.master_customer_id AS customer_bk,
+                CASE WHEN a.address_id IS NULL OR a.rn = 1 THEN CAST('1900-01-01' AS date) ELSE a.valid_from END AS valid_from,
+                COALESCE(a.next_from, CAST('9999-12-31' AS date)) AS valid_to,
+                c.first_name, c.last_name, c.email, c.phone, c.date_of_birth, c.gender, c.join_date, c.preferred_channel, c.marketing_opt_in, c.status, c.source_system,
+                'Registered' AS customer_type, a.address_line1, a.suburb, a.postcode, COALESCE(a.country_code, st.country_code) AS country_code
+              FROM cleansed.customer c LEFT JOIN (SELECT a.*, LEAD(a.valid_from) OVER (PARTITION BY a.customer_id ORDER BY a.valid_from, a.address_id) AS next_from, ROW_NUMBER() OVER (PARTITION BY a.customer_id ORDER BY a.valid_from, a.address_id) AS rn FROM cleansed.customer_address a) a ON a.customer_id = c.customer_id
+              LEFT JOIN cleansed.store st ON st.store_id = c.preferred_store_id AND a.address_id IS NULL
+              WHERE c.customer_id = c.master_customer_id
+            UNION ALL
+            SELECT 10000000000 + w.web_customer_id, CAST('1900-01-01' AS date), CAST('9999-12-31' AS date), w.first_name, w.last_name, w.email, CAST(NULL AS varchar(30)), CAST(NULL AS date), 'U',
+                CAST(w.created_ts AS date), 'WEB', w.marketing_opt_in, 'ACTIVE', 'WEB', 'Web only', CAST(NULL AS varchar(100)), CAST(NULL AS varchar(100)), CAST(NULL AS varchar(10)), w.country_code
+              FROM cleansed.web_customer w LEFT JOIN cleansed.customer c ON c.customer_id = w.crm_customer_id
+              WHERE c.customer_id IS NULL) v LEFT JOIN modelled.dim_geography g ON g.country_code = v.country_code AND g.postcode = COALESCE(v.postcode,'(ALL)');
+        INSERT INTO modelled.dim_customer (customer_key, customer_bk, valid_from, valid_to, is_current, customer_type, first_name, last_name, full_name, email, phone, date_of_birth, birth_year, gender, join_date, preferred_channel, marketing_opt_in, status, source_system, address_line1, suburb, postcode, country_code, geography_key)
+        SELECT -1 AS customer_key,
+               -1 AS customer_bk,
+               CAST('1900-01-01' AS date) AS valid_from,
+               CAST('9999-12-31' AS date) AS valid_to,
+               1 AS is_current,
+               'Unknown' AS customer_type,
+               'Unknown' AS first_name,
+               'Unknown' AS last_name,
+               'Unknown' AS full_name,
+               'Unknown' AS email,
+               'Unknown' AS phone,
+               NULL AS date_of_birth,
+               NULL AS birth_year,
+               'U' AS gender,
+               NULL AS join_date,
+               'Unknown' AS preferred_channel,
+               NULL AS marketing_opt_in,
+               'Unknown' AS status,
+               'Unknown' AS source_system,
+               'Unknown' AS address_line1,
+               'Unknown' AS suburb,
+               'Unknown' AS postcode,
+               'Unknown' AS country_code,
+               -1 AS geography_key;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_customer;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_customer', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_customer', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_dim_employee
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        DELETE FROM modelled.dim_employee;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.dim_employee (employee_key, employee_bk, valid_from, valid_to, is_current, employee_no, first_name, last_name, full_name, email, hire_date, termination_date, employment_type, status, manager_employee_bk, job_role_key, store_key)
+        SELECT ROW_NUMBER() OVER (ORDER BY e.employee_id, COALESCE(a.valid_from, CAST('1900-01-01' AS date))) AS employee_key,
+               e.employee_id AS employee_bk,
+               CASE WHEN a.assignment_id IS NULL OR a.rn = 1 THEN CAST('1900-01-01' AS date) ELSE a.valid_from END AS valid_from,
+               COALESCE(a.next_from, CAST('9999-12-31' AS date)) AS valid_to,
+               CASE WHEN a.next_from IS NULL THEN 1 ELSE 0 END AS is_current,
+               e.employee_no AS employee_no,
+               e.first_name AS first_name,
+               e.last_name AS last_name,
+               CONCAT(e.first_name,' ',e.last_name) AS full_name,
+               e.email AS email,
+               e.hire_date AS hire_date,
+               e.termination_date AS termination_date,
+               e.employment_type AS employment_type,
+               e.status AS status,
+               e.manager_employee_id AS manager_employee_bk,
+               COALESCE(jr.job_role_key,-1) AS job_role_key,
+               COALESCE(ds.store_key,-1) AS store_key
+        FROM cleansed.employee e LEFT JOIN (SELECT a.*, LEAD(a.valid_from) OVER (PARTITION BY a.employee_id ORDER BY a.valid_from, a.assignment_id) AS next_from, ROW_NUMBER() OVER (PARTITION BY a.employee_id ORDER BY a.valid_from, a.assignment_id) AS rn FROM cleansed.employee_assignment a) a ON a.employee_id = e.employee_id LEFT JOIN modelled.dim_job_role jr ON jr.job_role_bk = COALESCE(a.job_role_id, e.job_role_id) LEFT JOIN modelled.dim_store ds ON ds.store_bk = a.store_id;
+        INSERT INTO modelled.dim_employee (employee_key, employee_bk, valid_from, valid_to, is_current, employee_no, first_name, last_name, full_name, email, hire_date, termination_date, employment_type, status, manager_employee_bk, job_role_key, store_key)
+        SELECT -1 AS employee_key,
+               -1 AS employee_bk,
+               CAST('1900-01-01' AS date) AS valid_from,
+               CAST('9999-12-31' AS date) AS valid_to,
+               1 AS is_current,
+               'Unknown' AS employee_no,
+               'Unknown' AS first_name,
+               'Unknown' AS last_name,
+               'Unknown' AS full_name,
+               'Unknown' AS email,
+               NULL AS hire_date,
+               NULL AS termination_date,
+               'Unknown' AS employment_type,
+               'Unknown' AS status,
+               NULL AS manager_employee_bk,
+               -1 AS job_role_key,
+               -1 AS store_key;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.dim_employee;
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_employee', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'dim_employee', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_sales_line
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_sales_line;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_sales_line (date_key, time_key, customer_key, customer_segment_key, geography_key, product_key, store_key, warehouse_key, channel_key, payment_method_key, promotion_key, campaign_key, employee_key, fulfilment_method_key, order_status_key, currency_key, source_system, order_number, line_no, quantity, unit_price, gross_amount, discount_amount, net_amount, tax_amount, net_amount_usd, extended_cost_usd, gross_margin_usd)
+        SELECT (YEAR(h.txn_ts)*10000+MONTH(h.txn_ts)*100+DAY(h.txn_ts)) AS date_key,
+               (DATEPART(hour,h.txn_ts)*60+DATEPART(minute,h.txn_ts)) AS time_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dsg.customer_segment_key,-1) AS customer_segment_key,
+               COALESCE(dg.geography_key,-1) AS geography_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               COALESCE(ds.store_key,-1) AS store_key,
+               -1 AS warehouse_key,
+               COALESCE(dch.channel_key,-1) AS channel_key,
+               COALESCE(dpm.payment_method_key,-1) AS payment_method_key,
+               COALESCE(dpr.promotion_key,-1) AS promotion_key,
+               COALESCE(dcm.campaign_key,-1) AS campaign_key,
+               COALESCE(de.employee_key,-1) AS employee_key,
+               COALESCE(dfm.fulfilment_method_key,-1) AS fulfilment_method_key,
+               -1 AS order_status_key,
+               COALESCE(dcu.currency_key,-1) AS currency_key,
+               'POS' AS source_system,
+               CAST(h.txn_id AS varchar(30)) AS order_number,
+               l.line_no AS line_no,
+               l.quantity AS quantity,
+               l.unit_price AS unit_price,
+               l.unit_price * l.quantity AS gross_amount,
+               l.discount_amount AS discount_amount,
+               (l.unit_price * l.quantity - l.discount_amount) AS net_amount,
+               l.tax_amount AS tax_amount,
+               (l.unit_price * l.quantity - l.discount_amount) * fx.rate_to_usd AS net_amount_usd,
+               l.quantity * dp.cost_price AS extended_cost_usd,
+               (l.unit_price * l.quantity - l.discount_amount) * fx.rate_to_usd - l.quantity * dp.cost_price AS gross_margin_usd
+        FROM cleansed.pos_transaction_line l
+        JOIN cleansed.pos_transaction h ON h.txn_id = l.txn_id
+        LEFT JOIN cleansed.store st ON st.store_id = h.store_id
+        LEFT JOIN cleansed.country ct ON ct.country_code = st.country_code
+        LEFT JOIN cleansed.fx_rate fx ON fx.rate_date = CAST(h.txn_ts AS date) AND fx.currency_code = ct.currency_code
+        LEFT JOIN cleansed.product p ON p.sku = l.sku
+        LEFT JOIN cleansed.loyalty_member lm ON lm.member_id = h.loyalty_member_id
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'CRM' AND cx.source_id = lm.customer_id
+        LEFT JOIN cleansed.customer_segment_assignment sa ON sa.customer_id = cx.customer_bk AND sa.valid_to IS NULL
+        LEFT JOIN cleansed.pos_tender t ON t.txn_id = l.txn_id AND t.tender_seq = 1
+        LEFT JOIN cleansed.payment_method_xref px ON px.source_system = 'POS' AND px.source_code = t.tender_code
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = p.product_id AND CAST(h.txn_ts AS date) >= dp.valid_from AND CAST(h.txn_ts AS date) < dp.valid_to
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(h.txn_ts AS date) >= dc.valid_from AND CAST(h.txn_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_customer_segment dsg ON dsg.segment_bk = sa.segment_id
+        LEFT JOIN modelled.dim_geography dg ON dg.country_code = st.country_code AND dg.postcode = st.postcode
+        LEFT JOIN modelled.dim_store ds ON ds.store_bk = h.store_id
+        LEFT JOIN modelled.dim_channel dch ON dch.channel_code = 'STORE'
+        LEFT JOIN modelled.dim_payment_method dpm ON dpm.payment_method_bk = px.payment_method_id
+        LEFT JOIN modelled.dim_promotion dpr ON dpr.promo_code = l.promo_code
+        LEFT JOIN modelled.dim_campaign dcm ON dcm.campaign_bk = dpr.campaign_bk
+        LEFT JOIN modelled.dim_employee de ON de.employee_bk = h.cashier_emp_id AND CAST(h.txn_ts AS date) >= de.valid_from AND CAST(h.txn_ts AS date) < de.valid_to
+        LEFT JOIN modelled.dim_fulfilment_method dfm ON dfm.fulfilment_code = 'IN_STORE'
+        LEFT JOIN modelled.dim_currency dcu ON dcu.currency_code = ct.currency_code;
+        INSERT INTO modelled.fact_sales_line (date_key, time_key, customer_key, customer_segment_key, geography_key, product_key, store_key, warehouse_key, channel_key, payment_method_key, promotion_key, campaign_key, employee_key, fulfilment_method_key, order_status_key, currency_key, source_system, order_number, line_no, quantity, unit_price, gross_amount, discount_amount, net_amount, tax_amount, net_amount_usd, extended_cost_usd, gross_margin_usd)
+        SELECT (YEAR(o.order_ts)*10000+MONTH(o.order_ts)*100+DAY(o.order_ts)) AS date_key,
+               (DATEPART(hour,o.order_ts)*60+DATEPART(minute,o.order_ts)) AS time_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dsg.customer_segment_key,-1) AS customer_segment_key,
+               COALESCE(dg.geography_key,-1) AS geography_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               COALESCE(ds.store_key,-1) AS store_key,
+               COALESCE(dw.warehouse_key,-1) AS warehouse_key,
+               COALESCE(dch.channel_key,-1) AS channel_key,
+               COALESCE(dpm.payment_method_key,-1) AS payment_method_key,
+               COALESCE(dpr.promotion_key,-1) AS promotion_key,
+               COALESCE(dcm.campaign_key,-1) AS campaign_key,
+               -1 AS employee_key,
+               COALESCE(dfm.fulfilment_method_key,-1) AS fulfilment_method_key,
+               COALESCE(dos.order_status_key,-1) AS order_status_key,
+               COALESCE(dcu.currency_key,-1) AS currency_key,
+               'ECOM' AS source_system,
+               o.order_number AS order_number,
+               l.line_no AS line_no,
+               l.quantity AS quantity,
+               l.unit_price AS unit_price,
+               l.unit_price * l.quantity AS gross_amount,
+               l.discount_amount AS discount_amount,
+               (l.unit_price * l.quantity - l.discount_amount) AS net_amount,
+               l.tax_amount AS tax_amount,
+               (l.unit_price * l.quantity - l.discount_amount) * fx.rate_to_usd AS net_amount_usd,
+               l.quantity * dp.cost_price AS extended_cost_usd,
+               (l.unit_price * l.quantity - l.discount_amount) * fx.rate_to_usd - l.quantity * dp.cost_price AS gross_margin_usd
+        FROM cleansed.ecom_order_line l
+        JOIN cleansed.ecom_order o ON o.order_id = l.order_id
+        LEFT JOIN cleansed.fx_rate fx ON fx.rate_date = CAST(o.order_ts AS date) AND fx.currency_code = o.currency_code
+        LEFT JOIN cleansed.product p ON p.sku = l.sku
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'WEB' AND cx.source_id = o.web_customer_id
+        LEFT JOIN cleansed.customer_segment_assignment sa ON sa.customer_id = cx.customer_bk AND sa.valid_to IS NULL
+        LEFT JOIN cleansed.ecom_order_payment pay ON pay.order_id = l.order_id AND pay.payment_seq = 1
+        LEFT JOIN cleansed.payment_method_xref px ON px.source_system = 'ECOM' AND px.source_code = pay.gateway_code
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = p.product_id AND CAST(o.order_ts AS date) >= dp.valid_from AND CAST(o.order_ts AS date) < dp.valid_to
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(o.order_ts AS date) >= dc.valid_from AND CAST(o.order_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_customer_segment dsg ON dsg.segment_bk = sa.segment_id
+        LEFT JOIN modelled.dim_geography dg ON dg.country_code = o.shipping_country AND dg.postcode = o.shipping_postcode
+        LEFT JOIN modelled.dim_store ds ON ds.store_bk = l.fulfil_store_id
+        LEFT JOIN modelled.dim_warehouse dw ON dw.warehouse_bk = l.fulfil_warehouse_id
+        LEFT JOIN modelled.dim_channel dch ON dch.channel_code = o.channel_code
+        LEFT JOIN modelled.dim_payment_method dpm ON dpm.payment_method_bk = px.payment_method_id
+        LEFT JOIN modelled.dim_promotion dpr ON dpr.promo_code = o.promo_code
+        LEFT JOIN modelled.dim_campaign dcm ON dcm.campaign_bk = COALESCE(o.campaign_id, dpr.campaign_bk)
+        LEFT JOIN modelled.dim_fulfilment_method dfm ON dfm.fulfilment_code = o.fulfilment_code
+        LEFT JOIN modelled.dim_order_status dos ON dos.status_code = o.status_code
+        LEFT JOIN modelled.dim_currency dcu ON dcu.currency_code = o.currency_code;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_sales_line;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_sales_line', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_sales_line', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_sales_return
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_sales_return;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_sales_return (date_key, time_key, customer_key, product_key, store_key, channel_key, return_reason_key, employee_key, currency_key, source_system, return_ref, quantity, refund_amount, refund_amount_usd, is_restocked, has_receipt)
+        SELECT (YEAR(r.return_ts)*10000+MONTH(r.return_ts)*100+DAY(r.return_ts)) AS date_key,
+               (DATEPART(hour,r.return_ts)*60+DATEPART(minute,r.return_ts)) AS time_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               COALESCE(ds.store_key,-1) AS store_key,
+               COALESCE(dch.channel_key,-1) AS channel_key,
+               COALESCE(drr.return_reason_key,-1) AS return_reason_key,
+               COALESCE(de.employee_key,-1) AS employee_key,
+               COALESCE(dcu.currency_key,-1) AS currency_key,
+               'POS' AS source_system,
+               CAST(r.return_id AS varchar(30)) AS return_ref,
+               r.quantity AS quantity,
+               r.refund_amount AS refund_amount,
+               r.refund_amount * fx.rate_to_usd AS refund_amount_usd,
+               r.is_restocked AS is_restocked,
+               CASE WHEN h.txn_id IS NULL THEN 0 ELSE 1 END AS has_receipt
+        FROM cleansed.pos_return r
+        LEFT JOIN cleansed.pos_transaction h ON h.txn_id = r.original_txn_id
+        LEFT JOIN cleansed.loyalty_member lm ON lm.member_id = h.loyalty_member_id
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'CRM' AND cx.source_id = lm.customer_id
+        LEFT JOIN cleansed.store st ON st.store_id = r.store_id
+        LEFT JOIN cleansed.country ct ON ct.country_code = st.country_code
+        LEFT JOIN cleansed.fx_rate fx ON fx.rate_date = CAST(r.return_ts AS date) AND fx.currency_code = ct.currency_code
+        LEFT JOIN cleansed.product p ON p.sku = r.sku
+        LEFT JOIN cleansed.return_reason_xref rx ON rx.source_system = 'POS' AND rx.source_value = CAST(r.reason_code AS varchar(10))
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = p.product_id AND CAST(r.return_ts AS date) >= dp.valid_from AND CAST(r.return_ts AS date) < dp.valid_to
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(r.return_ts AS date) >= dc.valid_from AND CAST(r.return_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_store ds ON ds.store_bk = r.store_id
+        LEFT JOIN modelled.dim_channel dch ON dch.channel_code = 'STORE'
+        LEFT JOIN modelled.dim_return_reason drr ON drr.return_reason_bk = rx.return_reason_id
+        LEFT JOIN modelled.dim_employee de ON de.employee_bk = r.cashier_emp_id AND CAST(r.return_ts AS date) >= de.valid_from AND CAST(r.return_ts AS date) < de.valid_to
+        LEFT JOIN modelled.dim_currency dcu ON dcu.currency_code = ct.currency_code;
+        INSERT INTO modelled.fact_sales_return (date_key, time_key, customer_key, product_key, store_key, channel_key, return_reason_key, employee_key, currency_key, source_system, return_ref, quantity, refund_amount, refund_amount_usd, is_restocked, has_receipt)
+        SELECT (YEAR(r.return_ts)*10000+MONTH(r.return_ts)*100+DAY(r.return_ts)) AS date_key,
+               (DATEPART(hour,r.return_ts)*60+DATEPART(minute,r.return_ts)) AS time_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               -1 AS store_key,
+               COALESCE(dch.channel_key,-1) AS channel_key,
+               COALESCE(drr.return_reason_key,-1) AS return_reason_key,
+               -1 AS employee_key,
+               COALESCE(dcu.currency_key,-1) AS currency_key,
+               'ECOM' AS source_system,
+               CAST(r.return_line_id AS varchar(30)) AS return_ref,
+               r.quantity AS quantity,
+               r.refund_amount AS refund_amount,
+               r.refund_amount * fx.rate_to_usd AS refund_amount_usd,
+               CAST(NULL AS int) AS is_restocked,
+               1 AS has_receipt
+        FROM cleansed.ecom_return r
+        JOIN cleansed.ecom_order_line ol ON ol.order_line_id = r.order_line_id
+        JOIN cleansed.ecom_order o ON o.order_id = r.order_id
+        LEFT JOIN cleansed.fx_rate fx ON fx.rate_date = CAST(r.return_ts AS date) AND fx.currency_code = o.currency_code
+        LEFT JOIN cleansed.product p ON p.sku = ol.sku
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'WEB' AND cx.source_id = o.web_customer_id
+        LEFT JOIN cleansed.return_reason_xref rx ON rx.source_system = 'ECOM' AND rx.source_value = r.reason_text
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = p.product_id AND CAST(r.return_ts AS date) >= dp.valid_from AND CAST(r.return_ts AS date) < dp.valid_to
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(r.return_ts AS date) >= dc.valid_from AND CAST(r.return_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_channel dch ON dch.channel_code = o.channel_code
+        LEFT JOIN modelled.dim_return_reason drr ON drr.return_reason_bk = rx.return_reason_id
+        LEFT JOIN modelled.dim_currency dcu ON dcu.currency_code = o.currency_code;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_sales_return;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_sales_return', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_sales_return', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_inventory_snapshot
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_inventory_snapshot;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_inventory_snapshot (date_key, product_key, store_key, warehouse_key, on_hand_qty, reserved_qty, available_qty, on_order_qty, damaged_qty, avg_unit_cost, stock_value)
+        SELECT (YEAR(s.snapshot_date)*10000+MONTH(s.snapshot_date)*100+DAY(s.snapshot_date)) AS date_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               COALESCE(ds.store_key,-1) AS store_key,
+               COALESCE(dw.warehouse_key,-1) AS warehouse_key,
+               s.on_hand_qty AS on_hand_qty,
+               s.reserved_qty AS reserved_qty,
+               s.on_hand_qty - s.reserved_qty AS available_qty,
+               s.on_order_qty AS on_order_qty,
+               s.damaged_qty AS damaged_qty,
+               s.avg_unit_cost AS avg_unit_cost,
+               s.on_hand_qty * s.avg_unit_cost AS stock_value
+        FROM cleansed.stock_snapshot s
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = s.product_id AND s.snapshot_date >= dp.valid_from AND s.snapshot_date < dp.valid_to
+        LEFT JOIN modelled.dim_store ds ON ds.store_bk = s.location_id AND s.location_type = 'STORE'
+        LEFT JOIN modelled.dim_warehouse dw ON dw.warehouse_bk = s.location_id AND s.location_type = 'DC';
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_inventory_snapshot;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_inventory_snapshot', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_inventory_snapshot', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_purchase_order_line
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_purchase_order_line;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_purchase_order_line (order_date_key, expected_date_key, supplier_key, warehouse_key, buyer_employee_key, product_key, currency_key, po_number, line_no, po_status, line_status, order_qty, unit_cost, order_amount, order_amount_usd)
+        SELECT (YEAR(h.order_date)*10000+MONTH(h.order_date)*100+DAY(h.order_date)) AS order_date_key,
+               (YEAR(h.expected_date)*10000+MONTH(h.expected_date)*100+DAY(h.expected_date)) AS expected_date_key,
+               COALESCE(dsu.supplier_key,-1) AS supplier_key,
+               COALESCE(dw.warehouse_key,-1) AS warehouse_key,
+               COALESCE(de.employee_key,-1) AS buyer_employee_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               COALESCE(dcu.currency_key,-1) AS currency_key,
+               h.po_number AS po_number,
+               l.line_no AS line_no,
+               h.status AS po_status,
+               l.line_status AS line_status,
+               l.order_qty AS order_qty,
+               l.unit_cost AS unit_cost,
+               l.order_qty * l.unit_cost AS order_amount,
+               l.order_qty * l.unit_cost * fx.rate_to_usd AS order_amount_usd
+        FROM cleansed.po_line l
+        JOIN cleansed.po_header h ON h.po_id = l.po_id
+        LEFT JOIN cleansed.fx_rate fx ON fx.rate_date = h.order_date AND fx.currency_code = h.currency_code
+        LEFT JOIN modelled.dim_supplier dsu ON dsu.supplier_bk = h.supplier_id
+        LEFT JOIN modelled.dim_warehouse dw ON dw.warehouse_bk = h.warehouse_id
+        LEFT JOIN modelled.dim_employee de ON de.employee_bk = h.buyer_employee_id AND h.order_date >= de.valid_from AND h.order_date < de.valid_to
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = l.product_id AND h.order_date >= dp.valid_from AND h.order_date < dp.valid_to
+        LEFT JOIN modelled.dim_currency dcu ON dcu.currency_code = h.currency_code;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_purchase_order_line;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_purchase_order_line', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_purchase_order_line', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_goods_receipt
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_goods_receipt;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_goods_receipt (received_date_key, expected_date_key, supplier_key, warehouse_key, employee_key, product_key, gr_number, po_number, ordered_qty, received_qty, rejected_qty, accepted_qty, unit_cost, receipt_value, days_late, fill_rate)
+        SELECT (YEAR(gh.received_date)*10000+MONTH(gh.received_date)*100+DAY(gh.received_date)) AS received_date_key,
+               (YEAR(ph.expected_date)*10000+MONTH(ph.expected_date)*100+DAY(ph.expected_date)) AS expected_date_key,
+               COALESCE(dsu.supplier_key,-1) AS supplier_key,
+               COALESCE(dw.warehouse_key,-1) AS warehouse_key,
+               COALESCE(de.employee_key,-1) AS employee_key,
+               COALESCE(dp.product_key,-1) AS product_key,
+               CAST(gh.gr_id AS varchar(20)) AS gr_number,
+               ph.po_number AS po_number,
+               pl.order_qty AS ordered_qty,
+               g.received_qty AS received_qty,
+               g.rejected_qty AS rejected_qty,
+               g.received_qty - g.rejected_qty AS accepted_qty,
+               pl.unit_cost AS unit_cost,
+               (g.received_qty - g.rejected_qty) * pl.unit_cost AS receipt_value,
+               DATEDIFF(day, ph.expected_date, gh.received_date) AS days_late,
+               CAST(g.received_qty AS decimal(12,4)) / NULLIF(pl.order_qty,0) AS fill_rate
+        FROM cleansed.gr_line g
+        JOIN cleansed.gr_header gh ON gh.gr_id = g.gr_id
+        JOIN cleansed.po_line pl ON pl.po_line_id = g.po_line_id
+        JOIN cleansed.po_header ph ON ph.po_id = gh.po_id
+        LEFT JOIN modelled.dim_supplier dsu ON dsu.supplier_bk = ph.supplier_id
+        LEFT JOIN modelled.dim_warehouse dw ON dw.warehouse_bk = gh.warehouse_id
+        LEFT JOIN modelled.dim_employee de ON de.employee_bk = gh.received_by_employee_id AND gh.received_date >= de.valid_from AND gh.received_date < de.valid_to
+        LEFT JOIN modelled.dim_product dp ON dp.product_bk = g.product_id AND gh.received_date >= dp.valid_from AND gh.received_date < dp.valid_to;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_goods_receipt;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_goods_receipt', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_goods_receipt', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_shipment
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_shipment;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_shipment (dispatch_date_key, dispatch_time_key, delivered_date_key, carrier_key, warehouse_key, customer_key, geography_key, fulfilment_method_key, order_status_key, tracking_no, order_number, shipment_status, parcels, weight_kg, shipping_cost, transit_hours, is_delivered)
+        SELECT (YEAR(sh.dispatch_ts)*10000+MONTH(sh.dispatch_ts)*100+DAY(sh.dispatch_ts)) AS dispatch_date_key,
+               (DATEPART(hour,sh.dispatch_ts)*60+DATEPART(minute,sh.dispatch_ts)) AS dispatch_time_key,
+               CASE WHEN sh.delivered_ts IS NULL THEN -1 ELSE (YEAR(sh.delivered_ts)*10000+MONTH(sh.delivered_ts)*100+DAY(sh.delivered_ts)) END AS delivered_date_key,
+               COALESCE(dca.carrier_key,-1) AS carrier_key,
+               COALESCE(dw.warehouse_key,-1) AS warehouse_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dg.geography_key,-1) AS geography_key,
+               COALESCE(dfm.fulfilment_method_key,-1) AS fulfilment_method_key,
+               COALESCE(dos.order_status_key,-1) AS order_status_key,
+               sh.tracking_no AS tracking_no,
+               o.order_number AS order_number,
+               sh.status AS shipment_status,
+               sh.parcels AS parcels,
+               sh.weight_kg AS weight_kg,
+               sh.shipping_cost AS shipping_cost,
+               DATEDIFF(hour, sh.dispatch_ts, sh.delivered_ts) AS transit_hours,
+               CASE WHEN sh.delivered_ts IS NULL THEN 0 ELSE 1 END AS is_delivered
+        FROM cleansed.shipment sh
+        LEFT JOIN cleansed.ecom_order o ON o.order_id = sh.order_id
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'WEB' AND cx.source_id = o.web_customer_id
+        LEFT JOIN modelled.dim_carrier dca ON dca.carrier_bk = sh.carrier_id
+        LEFT JOIN modelled.dim_warehouse dw ON dw.warehouse_bk = sh.warehouse_id
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(sh.dispatch_ts AS date) >= dc.valid_from AND CAST(sh.dispatch_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_geography dg ON dg.country_code = o.shipping_country AND dg.postcode = o.shipping_postcode
+        LEFT JOIN modelled.dim_fulfilment_method dfm ON dfm.fulfilment_code = o.fulfilment_code
+        LEFT JOIN modelled.dim_order_status dos ON dos.status_code = o.status_code;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_shipment;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_shipment', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_shipment', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_web_session
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_web_session;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_web_session (date_key, time_key, customer_key, geography_key, device_key, traffic_source_key, campaign_key, session_id, landing_page, session_count, duration_sec, page_views, add_to_cart_count, checkout_started, is_bounce, is_converted)
+        SELECT (YEAR(s.session_ts)*10000+MONTH(s.session_ts)*100+DAY(s.session_ts)) AS date_key,
+               (DATEPART(hour,s.session_ts)*60+DATEPART(minute,s.session_ts)) AS time_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dg.geography_key,-1) AS geography_key,
+               COALESCE(dd.device_key,-1) AS device_key,
+               COALESCE(dts.traffic_source_key,-1) AS traffic_source_key,
+               COALESCE(dcm.campaign_key,-1) AS campaign_key,
+               s.session_id AS session_id,
+               s.landing_page AS landing_page,
+               1 AS session_count,
+               s.duration_sec AS duration_sec,
+               s.page_views AS page_views,
+               s.add_to_cart_count AS add_to_cart_count,
+               s.checkout_started AS checkout_started,
+               s.is_bounce AS is_bounce,
+               CASE WHEN s.order_id IS NULL THEN 0 ELSE 1 END AS is_converted
+        FROM cleansed.ecom_session s
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'WEB' AND cx.source_id = s.web_customer_id
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(s.session_ts AS date) >= dc.valid_from AND CAST(s.session_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_geography dg ON dg.country_code = s.country_code AND dg.postcode = '(ALL)'
+        LEFT JOIN modelled.dim_device dd ON dd.device_type = COALESCE(s.device_type,'Unknown') AND dd.os = COALESCE(s.os,'Unknown') AND dd.browser = COALESCE(s.browser,'Unknown')
+        LEFT JOIN modelled.dim_traffic_source dts ON dts.traffic_source = COALESCE(s.traffic_source,'Unknown') AND dts.traffic_medium = COALESCE(s.traffic_medium,'Unknown')
+        LEFT JOIN modelled.dim_campaign dcm ON dcm.campaign_bk = s.campaign_id;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_web_session;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_web_session', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_web_session', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_loyalty_transaction
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_loyalty_transaction;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_loyalty_transaction (date_key, time_key, customer_key, loyalty_tier_key, store_key, channel_key, loyalty_txn_id, txn_type, source_txn_ref, points, points_earned, points_redeemed, points_expired)
+        SELECT (YEAR(t.txn_ts)*10000+MONTH(t.txn_ts)*100+DAY(t.txn_ts)) AS date_key,
+               (DATEPART(hour,t.txn_ts)*60+DATEPART(minute,t.txn_ts)) AS time_key,
+               COALESCE(dc.customer_key,-1) AS customer_key,
+               COALESCE(dlt.loyalty_tier_key,-1) AS loyalty_tier_key,
+               COALESCE(ds.store_key,-1) AS store_key,
+               COALESCE(dch.channel_key,-1) AS channel_key,
+               t.loyalty_txn_id AS loyalty_txn_id,
+               t.txn_type AS txn_type,
+               t.source_txn_ref AS source_txn_ref,
+               t.points AS points,
+               CASE WHEN t.points > 0 THEN t.points ELSE 0 END AS points_earned,
+               CASE WHEN t.txn_type = 'REDEEM' THEN -t.points ELSE 0 END AS points_redeemed,
+               CASE WHEN t.txn_type = 'EXPIRE' THEN -t.points ELSE 0 END AS points_expired
+        FROM cleansed.loyalty_txn t
+        LEFT JOIN cleansed.loyalty_member lm ON lm.member_id = t.member_id
+        LEFT JOIN cleansed.customer_xref cx ON cx.source_system = 'CRM' AND cx.source_id = lm.customer_id
+        LEFT JOIN modelled.dim_customer dc ON dc.customer_bk = cx.customer_bk AND CAST(t.txn_ts AS date) >= dc.valid_from AND CAST(t.txn_ts AS date) < dc.valid_to
+        LEFT JOIN modelled.dim_loyalty_tier dlt ON dlt.tier_bk = lm.tier_id
+        LEFT JOIN modelled.dim_store ds ON ds.store_bk = t.store_id
+        LEFT JOIN modelled.dim_channel dch ON dch.channel_code = t.channel_code;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_loyalty_transaction;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_loyalty_transaction', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_loyalty_transaction', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
+CREATE OR ALTER PROCEDURE modelled.usp_load_fact_employee_shift
+    @run_id varchar(50) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @start datetime2(6) = CAST(SYSDATETIME() AS datetime2(6));
+    DECLARE @rows bigint = 0;
+    DECLARE @msg varchar(4000);
+    BEGIN TRY
+        TRUNCATE TABLE modelled.fact_employee_shift;  -- dimensions are FK targets: TRUNCATE is blocked even for NOT ENFORCED keys
+        INSERT INTO modelled.fact_employee_shift (date_key, employee_key, store_key, job_role_key, shift_type_key, shift_id, scheduled_hours, worked_hours, overtime_hours, break_minutes, hourly_rate, labour_cost, is_absent)
+        SELECT (YEAR(s.shift_date)*10000+MONTH(s.shift_date)*100+DAY(s.shift_date)) AS date_key,
+               COALESCE(de.employee_key,-1) AS employee_key,
+               COALESCE(ds.store_key,-1) AS store_key,
+               COALESCE(de.job_role_key,-1) AS job_role_key,
+               COALESCE(dst.shift_type_key,-1) AS shift_type_key,
+               s.shift_id AS shift_id,
+               s.scheduled_hours AS scheduled_hours,
+               s.worked_hours AS worked_hours,
+               s.overtime_hours AS overtime_hours,
+               s.break_minutes AS break_minutes,
+               s.hourly_rate AS hourly_rate,
+               s.labour_cost AS labour_cost,
+               s.is_absent AS is_absent
+        FROM cleansed.shift s
+        LEFT JOIN modelled.dim_employee de ON de.employee_bk = s.employee_id AND s.shift_date >= de.valid_from AND s.shift_date < de.valid_to
+        LEFT JOIN modelled.dim_store ds ON ds.store_bk = s.store_id
+        LEFT JOIN modelled.dim_shift_type dst ON dst.shift_type_bk = s.shift_type_id;
+        SELECT @rows = COUNT_BIG(*) FROM modelled.fact_employee_shift;
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_employee_shift', @start, 'SUCCEEDED', @rows, NULL;
+    END TRY
+    BEGIN CATCH
+        SET @msg = LEFT(ERROR_MESSAGE(), 4000);
+        EXEC etl.usp_log @run_id, 'modelled', 'fact_employee_shift', @start, 'FAILED', @rows, @msg;
+        THROW;
+    END CATCH
+END;
+
+GO
