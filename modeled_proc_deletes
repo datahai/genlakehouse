@@ -87,7 +87,7 @@ BEGIN
                NULL AS hour_24,
                NULL AS minute_num,
                NULL AS hour_12,
-               'Unknown' AS am_pm,
+               'NA' AS am_pm,
                'Unknown' AS day_part,
                'Unknown' AS hour_band;
         SELECT @rows = COUNT_BIG(*) FROM modelled.dim_time_of_day;
@@ -239,7 +239,7 @@ BEGIN
                'Unknown' AS brand_name,
                'Unknown' AS brand_tier,
                NULL AS is_own_brand,
-               'Unknown' AS country_of_origin;
+               'NA' AS country_of_origin;
         SELECT @rows = COUNT_BIG(*) FROM modelled.dim_brand;
         EXEC etl.usp_log @run_id, 'modelled', 'dim_brand', @start, 'SUCCEEDED', @rows, NULL;
     END TRY
@@ -316,7 +316,7 @@ BEGIN
                NULL AS supplier_bk,
                'Unknown' AS supplier_code,
                'Unknown' AS supplier_name,
-               'Unknown' AS country_code,
+               'NA' AS country_code,
                NULL AS payment_terms_days,
                NULL AS supplier_rating,
                NULL AS is_preferred,
@@ -430,7 +430,7 @@ BEGIN
                NULL AS start_date,
                NULL AS end_date,
                NULL AS budget,
-               'Unknown' AS currency_code,
+               'Unk' AS currency_code,
                'Unknown' AS objective;
         SELECT @rows = COUNT_BIG(*) FROM modelled.dim_campaign;
         EXEC etl.usp_log @run_id, 'modelled', 'dim_campaign', @start, 'SUCCEEDED', @rows, NULL;
@@ -546,7 +546,7 @@ BEGIN
         SELECT -1 AS shift_type_key,
                NULL AS shift_type_bk,
                'Unknown' AS shift_type_name,
-               'Unknown' AS standard_start,
+               'Unk' AS standard_start,
                NULL AS standard_hours;
         SELECT @rows = COUNT_BIG(*) FROM modelled.dim_shift_type;
         EXEC etl.usp_log @run_id, 'modelled', 'dim_shift_type', @start, 'SUCCEEDED', @rows, NULL;
@@ -580,7 +580,7 @@ BEGIN
         SELECT -1 AS currency_key,
                'XXX' AS currency_code,
                'Unknown' AS currency_name,
-               'Unknown' AS symbol,
+               'Unk' AS symbol,
                NULL AS minor_units;
         SELECT @rows = COUNT_BIG(*) FROM modelled.dim_currency;
         EXEC etl.usp_log @run_id, 'modelled', 'dim_currency', @start, 'SUCCEEDED', @rows, NULL;
@@ -818,7 +818,7 @@ BEGIN
         SELECT -1 AS job_role_key,
                NULL AS job_role_bk,
                'Unknown' AS role_title,
-               'Unknown' AS grade,
+               'Unk' AS grade,
                NULL AS is_managerial,
                NULL AS base_hourly_rate,
                -1 AS department_key;
@@ -865,7 +865,7 @@ BEGIN
                'Unknown' AS store_code,
                'Unknown' AS store_name,
                'Unknown' AS store_format,
-               'Unknown' AS country_code,
+               'NA' AS country_code,
                'Unknown' AS postcode,
                'Unknown' AS address_line1,
                NULL AS open_date,
@@ -914,7 +914,7 @@ BEGIN
                'Unknown' AS warehouse_code,
                'Unknown' AS warehouse_name,
                'Unknown' AS warehouse_type,
-               'Unknown' AS country_code,
+               'NA' AS country_code,
                'Unknown' AS postcode,
                NULL AS capacity_m3,
                NULL AS opened_date,
@@ -973,7 +973,7 @@ BEGIN
                'Unknown' AS product_name,
                'Unknown' AS colour,
                'Unknown' AS size,
-               'Unknown' AS uom,
+               'Unk' AS uom,
                NULL AS launch_date,
                NULL AS is_discontinued,
                NULL AS weight_kg,
@@ -1064,7 +1064,7 @@ BEGIN
                'Unknown' AS address_line1,
                'Unknown' AS suburb,
                'Unknown' AS postcode,
-               'Unknown' AS country_code,
+               'NA' AS country_code,
                -1 AS geography_key;
         SELECT @rows = COUNT_BIG(*) FROM modelled.dim_customer;
         EXEC etl.usp_log @run_id, 'modelled', 'dim_customer', @start, 'SUCCEEDED', @rows, NULL;
